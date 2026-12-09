@@ -1,0 +1,134 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import {fileURLToPath} from 'node:url';
+import {createBridge} from './server.mjs';
+import {providerProfile,publicProvider,runProvider} from './providers.mjs';
+
+const schemaPath=fileURLToPath(new URL('./schema.json',import.meta.url));
+const response={status:'ready',message:'Готово',answers:[{id:'q1',fields:[{id:'f1',values:['A']}]}],files:[]};
+
+async function workspace(t){
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'pilot-provider-'));
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  await fs.mkdir(path.join(dir,'artifacts'));
+  return dir;
+}
+
+test('model profiles start empty and HTTP jobs are bound to the selected provider',async t=>{
+  const dataDir=await workspace(t);
+  const extensionId='a'.repeat(32);
+  let upstream;
+  const bridge=await createBridge({dataDir,extensionId,pollMs:999999,
+    providerRunner:args=>runProvider({...args,fetcher:async(url,request)=>{
+      upstream={url,request};
+      return Response.json({choices:[{message:{content:JSON.stringify(response)}}]});
+    }})
+  });
+  const port=await bridge.listen(0);
+  try{
+    const api=async(route,body)=>{
+      const request=await fetch('http://127.0.0.1:'+port+route,{
+        method:body?'POST':'GET',headers:{Authorization:'Bearer '+bridge.config.token,'Content-Type':'application/json'},
+        body:body?JSON.stringify(body):undefined
+      });
+      return {status:request.status,value:await request.json()};
+    };
+    assert.deepEqual((await api('/providers')).value.providers,[]);
+    const input={idempotencyKey:'quiz-1',generic:true,kind:'answers',
+      page:{url:'https://school.example/exercises/one?token=private#section',title:'Quiz',context:'',
+        questions:[{id:'q1',text:'Question?',fields:[{id:'f1',type:'text',options:[]}]}]}};
+    assert.equal((await api('/jobs',input)).status,400);
+    const preset=(await api('/providers',{type:'codex',name:'Codex'})).value;
+    const provider=(await api('/providers',{
+      type:'openai-compatible',name:'My Model',model:'my-model',endpoint:'https://ai.example/v1',apiKey:'local-test-key'
+    })).value;
+    assert.equal(provider.apiKey,undefined);
+    assert.equal((await api('/providers')).value.providers.length,2);
+    const job=(await api('/jobs',{...input,providerId:provider.id})).value;
+    assert.equal(job.providerId,provider.id);
+    assert.notEqual(job.providerId,preset.id);
+    let completed;
+    for(let i=0;i<50;i++){
+      completed=(await api('/jobs/'+job.id)).value;
+      if(completed.status==='ready')break;
+      await new Promise(resolve=>setTimeout(resolve,20));
+    }
+    assert.equal(completed.status,'ready',completed.message);
+    assert.deepEqual(completed.result.answers,response.answers);
+    assert.equal(upstream.url,'https://ai.example/v1/chat/completions');
+    assert.equal(upstream.request.headers.Authorization,'Bearer local-test-key');
+    const message=JSON.parse(upstream.request.body).messages[0].content;
+    assert.doesNotMatch(message,/token=private|local-test-key/);
+    assert.doesNotMatch(JSON.stringify(bridge.jobs.get(job.id)),/local-test-key/);
+    assert.equal((await api('/providers/'+preset.id+'/remove',{})).status,200);
+  }finally{await bridge.close();}
+  const reopened=await createBridge({dataDir,extensionId});
+  const persisted=JSON.parse(await fs.readFile(path.join(dataDir,'providers.json'),'utf8'));
+  assert.deepEqual(persisted.map(item=>item.name),['My Model']);
+  await reopened.close();
+});
+
+test('Claude and Antigravity read the task from stdin and return model output',async t=>{
+  const dir=await workspace(t);
+  const common={dir,job:{request:{kind:'answers'}},schemaPath,signal:AbortSignal.timeout(3000),prompt:'Fixture question'};
+  for(const type of ['claude','antigravity']){
+    const provider=providerProfile({type,name:type,model:'fixture-model'});
+    const result=await runProvider({...common,provider,execute:async(executable,args,{input})=>{
+      assert.equal(args.includes('fixture-model'),true);
+      assert.equal(args.includes(common.prompt),false);
+      if(type==='claude'){
+        assert.equal(input,common.prompt);
+        assert.equal(args[args.indexOf('--tools')+1],'');
+        return {code:0,stdout:JSON.stringify({structured_output:response})};
+      }
+      assert.equal(JSON.parse(input).message.content,common.prompt);
+      assert.equal(args.includes('--sandbox'),true);
+      return {code:0,stdout:JSON.stringify({event:'result',result:{status:'SUCCESS',response:JSON.stringify(response)}})};
+    }});
+    assert.equal(result.code,0,result.text);
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir,'result.json'),'utf8')),response);
+  }
+});
+
+test('Gemini in the browser sends text only to the loopback Argon Bridge and resumes by task ID',async t=>{
+  const dir=await workspace(t);
+  const configFile=path.join(dir,'config.json');
+  await fs.writeFile(configFile,JSON.stringify({token:'test-bridge-token',port:9877}));
+  const provider=providerProfile({type:'gemini-browser',name:'Gemini',account:2,configFile});
+  assert.equal(publicProvider(provider).configFile,undefined);
+  const calls=[];
+  const job={request:{kind:'answers'}};
+  const args={provider,dir,job,schemaPath,signal:AbortSignal.timeout(3000),prompt:'Fixture question',
+    onRemoteTask:async id=>{job.remoteTaskId=id;},fetcher:async(url,request)=>{
+      calls.push(url);
+      assert.equal(request.headers['X-Bridge-Token'],'test-bridge-token');
+      if(request.method==='POST'){
+        const body=JSON.parse(request.body);
+        assert.equal(body.account,2);
+        assert.equal(body.tools,false);
+        assert.equal(body.prompt,'Fixture question');
+        return Response.json({id:'local-task'});
+      }
+      return Response.json({status:'done',result:JSON.stringify(response)});
+    }};
+  assert.equal((await runProvider(args)).code,0);
+  assert.equal((await runProvider(args)).code,0);
+  assert.deepEqual(calls,[
+    'http://127.0.0.1:9877/api/tasks','http://127.0.0.1:9877/api/tasks/local-task?wait=20',
+    'http://127.0.0.1:9877/api/tasks/local-task?wait=20'
+  ]);
+});
+
+test('providers can return text deliverables but cannot choose paths outside artifacts',async t=>{
+  const dir=await workspace(t);
+  const provider=providerProfile({type:'openai-compatible',name:'Local',model:'test',endpoint:'http://127.0.0.1:11434/v1'});
+  const job={request:{kind:'artifact'}};
+  const run=name=>runProvider({provider,dir,job,schemaPath,signal:AbortSignal.timeout(3000),prompt:'Fixture',
+    fetcher:async()=>Response.json({choices:[{message:{content:JSON.stringify({...response,files:[{name,content:'test result'}]})}}]})});
+  assert.equal((await run('../out.txt')).code,1);
+  assert.equal((await run('answer.txt')).code,0);
+  assert.equal(await fs.readFile(path.join(dir,'artifacts','answer.txt'),'utf8'),'test result');
+});

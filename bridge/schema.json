@@ -1,0 +1,12 @@
+{
+  "type": "object", "additionalProperties": false,
+  "required": ["status", "message", "answers", "files"],
+  "properties": {
+    "status": {"type": "string", "enum": ["ready", "needs_input", "blocked"]},
+    "message": {"type": "string"},
+    "answers": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["id", "fields"], "properties": {
+      "id": {"type": "string"}, "fields": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["id", "values"], "properties": {"id": {"type": "string"}, "values": {"type": "array", "items": {"type": "string"}}}}}
+    }}},
+    "files": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["path", "mime"], "properties": {"path": {"type": "string"}, "mime": {"type": "string"}}}}
+  }
+}

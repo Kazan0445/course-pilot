@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "Course Pilot",
+  "version": "0.4.6",
+  "description": "Помощник для учебных платформ и веб-тестов с выбором нейросети.",
+  "minimum_chrome_version": "116",
+  "permissions": ["storage", "activeTab", "tabCapture", "offscreen", "scripting"],
+  "optional_host_permissions": ["https://*/*"],
+  "host_permissions": ["http://127.0.0.1:17863/*", "https://apps.openedu.ru/*", "https://courses.openedu.ru/*", "https://openedu.ru/*", "https://learnonline.hse.ru/*", "https://elearn.urfu.ru/*", "https://exam1.urfu.ru/*", "https://practicum.yandex.ru/*"],
+  "background": {"service_worker": "background.js"},
+  "action": {"default_popup": "popup.html"},
+  "content_scripts": [{
+    "matches": ["https://apps.openedu.ru/*", "https://courses.openedu.ru/*", "https://openedu.ru/*", "https://learnonline.hse.ru/*", "https://elearn.urfu.ru/*", "https://exam1.urfu.ru/*"],
+    "js": ["video-mute.js"],
+    "all_frames": true,
+    "match_about_blank": true,
+    "run_at": "document_start"
+  },{
+    "matches": ["https://apps.openedu.ru/*", "https://courses.openedu.ru/*", "https://openedu.ru/*", "https://learnonline.hse.ru/*", "https://elearn.urfu.ru/*", "https://exam1.urfu.ru/*"],
+    "js": ["navigation.js", "learning.js", "adapter.js", "content.js"],
+    "run_at": "document_idle"
+  },{
+    "matches": ["https://apps.openedu.ru/xblock/*", "https://apps.openedu.ru/container/*", "https://courses.openedu.ru/xblock/*", "https://courses.openedu.ru/container/*", "https://openedu.ru/xblock/*", "https://openedu.ru/container/*"],
+    "js": ["learning.js", "adapter.js", "edx-frame.js"],
+    "all_frames": true,
+    "run_at": "document_idle"
+  },{
+    "matches": ["https://practicum.yandex.ru/trainer/*", "https://practicum.yandex.ru/learn/*/lessons/*"],
+    "js": ["navigation.js", "learning.js", "adapter.js", "content.js"],
+    "run_at": "document_idle"
+  }]
+}

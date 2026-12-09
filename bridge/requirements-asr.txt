@@ -1,0 +1,2 @@
+# Official SYSTRAN faster-whisper release; transitive binary packages resolved by pip.
+faster-whisper==1.2.1
